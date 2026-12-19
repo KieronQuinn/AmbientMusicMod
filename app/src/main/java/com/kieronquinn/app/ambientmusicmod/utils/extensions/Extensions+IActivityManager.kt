@@ -57,28 +57,55 @@ private fun IActivityManager.bindServiceInstanceCompat(
     userId: Int
 ): Int {
     return try {
-        bindServiceInstance(
+        // Android 14+ (API 34+) changed bindServiceInstance's flags parameter from int to long.
+        IActivityManager::class.java.getMethod(
+            "bindServiceInstance",
+            IApplicationThread::class.java,
+            IBinder::class.java,
+            Intent::class.java,
+            String::class.java,
+            IServiceConnection::class.java,
+            Long::class.javaPrimitiveType,
+            String::class.java,
+            String::class.java,
+            Int::class.javaPrimitiveType
+        ).invoke(
+            this,
             caller,
             token,
             service,
             resolvedType,
             connection,
-            flags,
+            flags.toLong(),
             instanceName,
             callingPackage,
             userId
-        )
-    } catch (e: NoSuchMethodError) {
-        bindIsolatedService(
-            caller,
-            token,
-            service,
-            resolvedType,
-            connection,
-            flags,
-            instanceName,
-            callingPackage,
-            userId
-        )
+        ) as Int
+    } catch (_: NoSuchMethodException) {
+        try {
+            bindServiceInstance(
+                caller,
+                token,
+                service,
+                resolvedType,
+                connection,
+                flags,
+                instanceName,
+                callingPackage,
+                userId
+            )
+        } catch (e: NoSuchMethodError) {
+            bindIsolatedService(
+                caller,
+                token,
+                service,
+                resolvedType,
+                connection,
+                flags,
+                instanceName,
+                callingPackage,
+                userId
+            )
+        }
     }
 }
