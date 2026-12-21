@@ -102,7 +102,7 @@ On Demand - the recognition method that runs online - requires a device that fit
 - It must have an ARM v8 CPU (ARM v7 is not compatible)
 - It must have the Google Search App's Music Recognition Service set as the system recognition
 service (this is done in the system - no apps can override it)
-- It must have the `.29`, bundle build of the Google Search App installed
+- It must have the `.sa`, bundle build of the Google Search App installed
 
 For more information on setting up your device to use On Demand, 
 [see here](https://github.com/KieronQuinn/AmbientMusicMod/wiki/Enabling-On-Demand)
