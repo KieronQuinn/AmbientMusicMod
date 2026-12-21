@@ -6,6 +6,8 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PorterDuff
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.AttributeSet
 import android.view.LayoutInflater
 import android.widget.FrameLayout
@@ -114,16 +116,33 @@ open class MonetSwitch: FrameLayout, MonetColorsChangedListener {
         isFocusable = true
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var listenerRegistered = false
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if(!isInEditMode) {
-            monet.addMonetColorsChangedListener(this, true)
+        if (isInEditMode) return
+        // MonetCompat iterates its listener list without allowing structural changes. Adding or
+        // removing a listener from inside a listener callback (for example when a switch detaches
+        // during a color update) throws ConcurrentModificationException, so defer registration
+        // changes to the next main-looper message.
+        mainHandler.post {
+            if (isAttachedToWindow && !listenerRegistered) {
+                listenerRegistered = true
+                monet.addMonetColorsChangedListener(this, true)
+            }
         }
     }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        monet.removeMonetColorsChangedListener(this)
+        if (isInEditMode) return
+        mainHandler.post {
+            if (!isAttachedToWindow && listenerRegistered) {
+                listenerRegistered = false
+                monet.removeMonetColorsChangedListener(this)
+            }
+        }
     }
 
     override fun onMonetColorsChanged(
