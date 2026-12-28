@@ -124,92 +124,116 @@ class AmbientMusicModForegroundService: LifecycleService() {
         }
     }
 
-    private val loggingEnabled = deviceConfig.enableLogging.asFlow()
-        .stateIn(lifecycleScope, SharingStarted.Eagerly, deviceConfig.enableLogging.getSync())
+    private val loggingEnabled by lazy {
+        deviceConfig.enableLogging.asFlow()
+            .stateIn(lifecycleScope, SharingStarted.Eagerly, deviceConfig.enableLogging.getSync())
+    }
 
-    private val delayTime = combine(
-        settings.recognitionPeriod.asFlow(),
-        settings.recognitionBuffer.asFlow()
-    ) { time, buffer ->
-        time.period + buffer.time
-    }.stateIn(lifecycleScope, SharingStarted.Eagerly, null)
+    private val delayTime by lazy {
+        combine(
+            settings.recognitionPeriod.asFlow(),
+            settings.recognitionBuffer.asFlow()
+        ) { time, buffer ->
+            time.period + buffer.time
+        }.stateIn(lifecycleScope, SharingStarted.Eagerly, null)
+    }
 
-    private val remoteSettingsState = remoteSettings.getRemoteSettings(lifecycleScope)
-        .filterNotNull()
+    private val remoteSettingsStateRaw by lazy {
+        remoteSettings.getRemoteSettings(lifecycleScope)
+    }
 
-    private val isBedtime = bedtime.isBedtime().onEach {
-        log("Bedtime: $it")
-    }.stateIn(lifecycleScope, SharingStarted.Eagerly, null)
+    private val remoteSettingsState by lazy {
+        remoteSettingsStateRaw.filterNotNull()
+    }
 
-    private val enabled = combine(
-        remoteSettingsState,
-        batterySaverEnabled(),
-        isBedtime.filterNotNull(),
-        settings.hasSeenSetup.asFlow(), //Only start after setup
-    ) { remote, batterySaver, bedtime, hasSeenSetup ->
-        remote is SettingsState.Available && remote.mainEnabled && !batterySaver && !bedtime && hasSeenSetup
-    }.distinctUntilChanged()
+    private val isBedtime by lazy {
+        bedtime.isBedtime().onEach {
+            log("Bedtime: $it")
+        }.stateIn(lifecycleScope, SharingStarted.Eagerly, null)
+    }
+
+    private val enabled by lazy {
+        combine(
+            remoteSettingsState,
+            batterySaverEnabled(),
+            isBedtime.filterNotNull(),
+            settings.hasSeenSetup.asFlow(), //Only start after setup
+        ) { remote, batterySaver, bedtime, hasSeenSetup ->
+            remote is SettingsState.Available && remote.mainEnabled && !batterySaver && !bedtime && hasSeenSetup
+        }.distinctUntilChanged()
+    }
 
     private val recognitionState = MutableSharedFlow<RecognitionState?>()
 
-    private val ownerInfoState = combine(
-        settings.lockscreenOwnerInfo.asFlow(),
-        settings.lockscreenOwnerInfoFallback.asFlow(),
-        settings.lockscreenOwnerInfoShowNote.asFlow(),
-        recognitionState.autoClearAfterBy {
-            if(it is RecognitionState.Recognised) it.metadata.getDelayTime() else null
+    private val ownerInfoState by lazy {
+        combine(
+            settings.lockscreenOwnerInfo.asFlow(),
+            settings.lockscreenOwnerInfoFallback.asFlow(),
+            settings.lockscreenOwnerInfoShowNote.asFlow(),
+            recognitionState.autoClearAfterBy {
+                if (it is RecognitionState.Recognised) it.metadata.getDelayTime() else null
+            }
+        ) { enabled, fallback, showNote, state ->
+            if (!enabled) return@combine null
+            if (state !is RecognitionState.Recognised) return@combine fallback
+            val textPaint = TextPaint()
+            val width = resources.getDimension(R.dimen.overlay_text_max_width_half)
+            val concatTitle = state.recognitionResult.trackName.ellipsizeToSize(textPaint, width)
+            val concatArtist = state.recognitionResult.artist.ellipsizeToSize(textPaint, width)
+            val text = resources.getString(R.string.lockscreen_overlay_song, concatTitle, concatArtist)
+            if (showNote) {
+                resources.getString(R.string.lockscreen_owner_info_note, text)
+            } else text
         }
-    ) { enabled, fallback, showNote, state ->
-        if(!enabled) return@combine null
-        if(state !is RecognitionState.Recognised) return@combine fallback
-        val textPaint = TextPaint()
-        val width = resources.getDimension(R.dimen.overlay_text_max_width_half)
-        val concatTitle = state.recognitionResult.trackName.ellipsizeToSize(textPaint, width)
-        val concatArtist = state.recognitionResult.artist.ellipsizeToSize(textPaint, width)
-        val text = resources.getString(R.string.lockscreen_overlay_song, concatTitle, concatArtist)
-        if(showNote){
-            resources.getString(R.string.lockscreen_owner_info_note, text)
-        }else text
     }
 
-    private val onDemandLockscreenEnabled = combine(
-        remoteSettingsState,
-        settings.onDemandLockscreenEnabled.asFlow()
-    ) { remote, onDemandEnabled ->
-        if(remote !is SettingsState.Available || !remote.onDemandEnabled || !remote.onDemandCapable)
-            return@combine false
-        onDemandEnabled
+    private val onDemandLockscreenEnabled by lazy {
+        combine(
+            remoteSettingsState,
+            settings.onDemandLockscreenEnabled.asFlow()
+        ) { remote, onDemandEnabled ->
+            if (remote !is SettingsState.Available || !remote.onDemandEnabled || !remote.onDemandCapable)
+                return@combine false
+            onDemandEnabled
+        }
     }
 
     /**
      *  Triggered when GSA updates and On Demand is enabled, but no longer supported.
      *  Drops initial emission to only report changes.
      */
-    private val onDemandWarningNotification = remoteSettings.getRemoteSettings(lifecycleScope)
-        .mapNotNull {
-            if(it !is SettingsState.Available) return@mapNotNull null
-            it.onDemandEnabled && it.bannerMessage is BannerMessage.GoogleAppInvalid
-        }.drop(1)
-
-    private val retryActionClicked = broadcastReceiverAsFlow(ACTION_RECOGNITION_RETRY).map {
-        it.verifySecurity()
+    private val onDemandWarningNotification by lazy {
+        remoteSettingsStateRaw
+            .mapNotNull {
+                if (it !is SettingsState.Available) return@mapNotNull null
+                it.onDemandEnabled && it.bannerMessage is BannerMessage.GoogleAppInvalid
+            }.drop(1)
     }
 
-    private val screenOnTrigger = combine(
-        broadcastReceiverAsFlow(Intent.ACTION_SCREEN_ON),
-        settings.triggerWhenScreenOn.asFlow(),
-        enabled
-    ) { _, enabled, mainEnabled ->
-        if(mainEnabled && enabled) Unit else null
-    }.filterNotNull()
+    private val retryActionClicked by lazy {
+        broadcastReceiverAsFlow(ACTION_RECOGNITION_RETRY).map {
+            it.verifySecurity()
+        }
+    }
 
-    private val overlayState = combine(
-        recognitionState,
-        accessibility.enabled,
-        settings.lockscreenOverlayStyle.asFlow(),
-        settings.lockscreenOverlayYPos.asFlow(),
-        onDemandLockscreenEnabled
-    ) { state, overlayEnabled, style, yPos, onDemandEnabled ->
+    private val screenOnTrigger by lazy {
+        combine(
+            broadcastReceiverAsFlow(Intent.ACTION_SCREEN_ON),
+            settings.triggerWhenScreenOn.asFlow(),
+            enabled
+        ) { _, enabled, mainEnabled ->
+            if (mainEnabled && enabled) Unit else null
+        }.filterNotNull()
+    }
+
+    private val overlayState by lazy {
+        combine(
+            recognitionState,
+            accessibility.enabled,
+            settings.lockscreenOverlayStyle.asFlow(),
+            settings.lockscreenOverlayYPos.asFlow(),
+            onDemandLockscreenEnabled
+        ) { state, overlayEnabled, style, yPos, onDemandEnabled ->
         overlayTimeoutJob?.cancel()
         if(!overlayEnabled) return@combine OverlayState.Hidden
         val clearTo = if(onDemandEnabled){
@@ -278,26 +302,31 @@ class AmbientMusicModForegroundService: LifecycleService() {
             }
         }
     }.filterNotNull().distinctUntilChanged { old, new -> old.stateEquals(new) }
-
-    private val recognitionDelay = recognitionState.mapLatest {
-        if(it == null){
-            //Start immediate recognition when required (eg. on start), but skip if auto is disabled
-            return@mapLatest calculateNextRecognitionTime(null, 0).also {
-                log("Skipping check, using time $it")
-            }
-        }
-        when(it){
-            is RecognitionState.Recognised -> { calculateNextRecognitionTime(it.metadata) }
-            is RecognitionState.Error -> { calculateNextRecognitionTime(null) }
-            is RecognitionState.Failed -> { calculateNextRecognitionTime(null) }
-            else -> null
-        }
-    }.filterNotNull().onEach {
-        log("Recognition delay: $it, next trigger time ${LocalDateTime.now().plusNanos(Duration.ofMillis(it).toNanos())}")
     }
 
-    private val bufferTime = settings.recognitionBuffer.asFlow()
-        .stateIn(lifecycleScope, SharingStarted.Eagerly, null)
+    private val recognitionDelay by lazy {
+        recognitionState.mapLatest {
+            if (it == null) {
+                //Start immediate recognition when required (eg. on start), but skip if auto is disabled
+                return@mapLatest calculateNextRecognitionTime(null, 0).also {
+                    log("Skipping check, using time $it")
+                }
+            }
+            when (it) {
+                is RecognitionState.Recognised -> { calculateNextRecognitionTime(it.metadata) }
+                is RecognitionState.Error -> { calculateNextRecognitionTime(null) }
+                is RecognitionState.Failed -> { calculateNextRecognitionTime(null) }
+                else -> null
+            }
+        }.filterNotNull().onEach {
+            log("Recognition delay: $it, next trigger time ${LocalDateTime.now().plusNanos(Duration.ofMillis(it).toNanos())}")
+        }
+    }
+
+    private val bufferTime by lazy {
+        settings.recognitionBuffer.asFlow()
+            .stateIn(lifecycleScope, SharingStarted.Eagerly, null)
+    }
 
     private val minuteTicker by lazy {
         AlarmTimeout(alarmManager, alarmListener, ALARM_ID, handler)
